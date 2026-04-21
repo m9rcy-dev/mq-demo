@@ -1,0 +1,53 @@
+spring:
+  application:
+    name: mq-demo
+  datasource:
+    url: jdbc:postgresql://localhost:5432/mqdemo
+    username: mqdemo
+    password: mqdemo
+  batch:
+    jdbc:
+      initialize-schema: always
+    job:
+      enabled: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jms:
+    pub-sub-domain: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+ibm:
+  mq:
+    queueManager: QM1
+    channel: DEV.APP.SVRCONN
+    connName: localhost(1414)
+    user: app
+    password: passw0rd
+    applicationName: mq-demo
+
+app:
+  mq:
+    topic: demo.topic.events
+    subscription: demo-subscription
+  seed:
+    chunk-size: 50
+    stale-execution-threshold: PT5M
+    schedule:
+      cron: "-"
+      path: src/main/resources/sample-data/customers.csv
+  enrichment:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    root: INFO
+    com.example.mqdemo: DEBUG

@@ -1,0 +1,4 @@
+businessKey,name,status,enrich
+CUST-100,CSV Alice,ACTIVE,true
+CUST-101,CSV Bob,INACTIVE,false
+CUST-102,CSV Carol,ACTIVE,true
