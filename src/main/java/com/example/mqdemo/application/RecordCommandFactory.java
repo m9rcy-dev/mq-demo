@@ -1,6 +1,5 @@
 package com.example.mqdemo.application;
 
-import com.example.mqdemo.batch.CsvSeedRow;
 import com.example.mqdemo.messaging.model.DomainChangeEvent;
 import com.example.mqdemo.support.exception.ValidationException;
 import org.springframework.stereotype.Component;
@@ -25,22 +24,6 @@ public class RecordCommandFactory {
                 event.eventId(),
                 event.correlationId(),
                 "MQ"
-        );
-    }
-
-    public UpsertRecordCommand fromCsv(CsvSeedRow row) {
-        String businessKey = require(row.getBusinessKey(), "csv businessKey is required");
-        String name = require(row.getName(), "csv name is required");
-        String status = require(row.getStatus(), "csv status is required");
-
-        return new UpsertRecordCommand(
-                businessKey,
-                name,
-                status,
-                row.isEnrich(),
-                "csv-" + businessKey,
-                "csv-" + businessKey,
-                "CSV"
         );
     }
 

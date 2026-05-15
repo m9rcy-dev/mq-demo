@@ -1,9 +1,10 @@
 package com.example.mqdemo.config;
 
-import com.example.mqdemo.application.UpsertRecordCommand;
+import com.example.mqdemo.application.BusinessAccountCardsCommand;
 import com.example.mqdemo.batch.CsvSeedProcessor;
 import com.example.mqdemo.batch.CsvSeedRow;
 import com.example.mqdemo.batch.CsvSeedWriter;
+import com.example.mqdemo.support.exception.ValidationException;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.Step;
 import org.springframework.batch.core.job.builder.JobBuilder;
@@ -16,7 +17,6 @@ import org.springframework.batch.item.file.mapping.BeanWrapperFieldSetMapper;
 import org.springframework.batch.item.file.mapping.DefaultLineMapper;
 import org.springframework.batch.item.file.separator.DefaultRecordSeparatorPolicy;
 import org.springframework.batch.item.file.transform.DelimitedLineTokenizer;
-import org.springframework.batch.item.support.builder.CompositeItemProcessorBuilder;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -53,16 +53,16 @@ public class BatchConfig {
                             FlatFileItemReader<CsvSeedRow> csvSeedReader,
                             CsvSeedProcessor csvSeedProcessor,
                             CsvSeedWriter csvSeedWriter,
-                            @Value("${app.seed.chunk-size:50}") int chunkSize) {
+                            @Value("${app.seed.chunk-size:50}") int chunkSize,
+                            @Value("${app.seed.skip-limit:5}") int skipLimit) {
         return new StepBuilder("csvSeedStep", jobRepository)
-                .<CsvSeedRow, UpsertRecordCommand>chunk(chunkSize, transactionManager)
+                .<CsvSeedRow, BusinessAccountCardsCommand>chunk(chunkSize, transactionManager)
                 .reader(csvSeedReader)
-                .processor(new CompositeItemProcessorBuilder<CsvSeedRow, UpsertRecordCommand>()
-                        .delegates(csvSeedProcessor)
-                        .build())
+                .processor(csvSeedProcessor)
                 .writer(csvSeedWriter)
                 .faultTolerant()
-                .skipLimit(100)
+                .skip(ValidationException.class)
+                .skipLimit(skipLimit)
                 .build();
     }
 
@@ -75,7 +75,7 @@ public class BatchConfig {
         fieldSetMapper.setTargetType(CsvSeedRow.class);
 
         DelimitedLineTokenizer tokenizer = new DelimitedLineTokenizer();
-        tokenizer.setNames("businessKey", "name", "status", "enrich");
+        tokenizer.setNames("businessFacilityId", "businessName", "accountNumber");
 
         DefaultLineMapper<CsvSeedRow> lineMapper = new DefaultLineMapper<>();
         lineMapper.setLineTokenizer(tokenizer);
@@ -86,6 +86,7 @@ public class BatchConfig {
                 .resource(new FileSystemResource(path))
                 .linesToSkip(1)
                 .recordSeparatorPolicy(new DefaultRecordSeparatorPolicy())
+                .saveState(true)
                 .lineMapper(lineMapper)
                 .build();
     }

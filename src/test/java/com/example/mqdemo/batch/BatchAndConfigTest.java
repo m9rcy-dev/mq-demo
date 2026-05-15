@@ -1,24 +1,32 @@
 package com.example.mqdemo.batch;
 
-import com.example.mqdemo.application.RecordIngestionService;
-import com.example.mqdemo.application.UpsertRecordCommand;
+import com.example.mqdemo.application.BusinessAccountCardsCommand;
+import com.example.mqdemo.application.BusinessFacilityCardIngestionService;
+import com.example.mqdemo.application.CardDetail;
+import com.example.mqdemo.application.CardEnrichmentService;
+import com.example.mqdemo.application.CardTokenizationService;
 import com.example.mqdemo.config.BatchConfig;
 import com.example.mqdemo.config.JmsConfig;
 import com.example.mqdemo.config.RetryConfig;
+import com.example.mqdemo.domain.repository.BusinessFacilityCardRepository;
+import com.example.mqdemo.support.exception.ValidationException;
 import jakarta.jms.ConnectionFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.JobExecution;
 import org.springframework.batch.core.JobInstance;
 import org.springframework.batch.core.JobParameters;
 import org.springframework.batch.core.Step;
+import org.springframework.batch.core.StepExecution;
 import org.springframework.batch.core.launch.JobLauncher;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.item.Chunk;
 import org.springframework.batch.item.file.FlatFileItemReader;
 import org.springframework.batch.support.transaction.ResourcelessTransactionManager;
+import org.springframework.jms.connection.SingleConnectionFactory;
 import org.springframework.util.ErrorHandler;
 import org.springframework.jms.config.DefaultJmsListenerContainerFactory;
 import org.springframework.jms.core.JmsTemplate;
@@ -29,37 +37,47 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class BatchAndConfigTest {
 
     @Test
     void csvSeedProcessorDelegatesToFactory() throws Exception {
-        com.example.mqdemo.application.RecordCommandFactory factory = mock(com.example.mqdemo.application.RecordCommandFactory.class);
-        CsvSeedProcessor processor = new CsvSeedProcessor(factory);
+        CardEnrichmentService enrichmentService = mock(CardEnrichmentService.class);
+        CardTokenizationService tokenizationService = mock(CardTokenizationService.class);
+        CsvSeedProcessor processor = new CsvSeedProcessor(enrichmentService, tokenizationService);
         CsvSeedRow row = new CsvSeedRow();
-        UpsertRecordCommand command = new UpsertRecordCommand("CUST-1", "Alice", "ACTIVE", true, "evt-1", "corr-1", "CSV");
-        when(factory.fromCsv(row)).thenReturn(command);
+        row.setBusinessFacilityId("bf-1");
+        row.setBusinessName("Acme");
+        row.setAccountNumber("ACC-1");
+        when(enrichmentService.enrichCards(row)).thenReturn(List.of(
+                new CardDetail("4111111111111111", null, "Primary Business Card", "Acme Cardholder 1",
+                        java.time.LocalDate.parse("2026-01-01"), java.time.LocalDate.parse("2029-01-01"), "ACTIVE")
+        ));
+        when(tokenizationService.tokenize("4111111111111111")).thenReturn("tok_1");
 
-        UpsertRecordCommand processed = processor.process(row);
+        BusinessAccountCardsCommand processed = processor.process(row);
 
-        assertThat(processed).isEqualTo(command);
+        assertThat(processed.businessFacilityId()).isEqualTo("bf-1");
+        assertThat(processed.cards()).extracting(CardDetail::cardNumber).containsExactly("4111111111111111");
+        assertThat(processed.cards()).extracting(CardDetail::cardToken).containsExactly("tok_1");
     }
 
     @Test
     void csvSeedWriterUpsertsEachCommand() throws Exception {
-        RecordIngestionService ingestionService = mock(RecordIngestionService.class);
+        BusinessFacilityCardIngestionService ingestionService = mock(BusinessFacilityCardIngestionService.class);
         CsvSeedWriter writer = new CsvSeedWriter(ingestionService);
-        UpsertRecordCommand one = new UpsertRecordCommand("CUST-1", "Alice", "ACTIVE", true, "evt-1", "corr-1", "CSV");
-        UpsertRecordCommand two = new UpsertRecordCommand("CUST-2", "Bob", "ACTIVE", false, "evt-2", "corr-2", "CSV");
+        BusinessAccountCardsCommand one = new BusinessAccountCardsCommand("bf-1", "Acme", "ACC-1", List.of());
+        BusinessAccountCardsCommand two = new BusinessAccountCardsCommand("bf-2", "Globex", "ACC-2", List.of());
 
         writer.write(new Chunk<>(List.of(one, two)));
 
-        verify(ingestionService).upsert(one);
-        verify(ingestionService).upsert(two);
+        verify(ingestionService).upsertBatch(List.of(one, two));
     }
 
     @Test
@@ -83,21 +101,20 @@ class BatchAndConfigTest {
     void csvSeedRowExposesMutators() {
         CsvSeedRow row = new CsvSeedRow();
 
-        row.setBusinessKey("CUST-3");
-        row.setName("Charlie");
-        row.setStatus("ACTIVE");
-        row.setEnrich(true);
+        row.setBusinessFacilityId("bf-3");
+        row.setBusinessName("Charlie Co");
+        row.setAccountNumber("ACC-3");
 
-        assertThat(row.getBusinessKey()).isEqualTo("CUST-3");
-        assertThat(row.getName()).isEqualTo("Charlie");
-        assertThat(row.getStatus()).isEqualTo("ACTIVE");
-        assertThat(row.isEnrich()).isTrue();
+        assertThat(row.getBusinessFacilityId()).isEqualTo("bf-3");
+        assertThat(row.getBusinessName()).isEqualTo("Charlie Co");
+        assertThat(row.getAccountNumber()).isEqualTo("ACC-3");
     }
 
     @Test
     void jmsConfigCreatesTopicBeans() {
         JmsConfig config = new JmsConfig();
-        ConnectionFactory connectionFactory = mock(ConnectionFactory.class);
+        ConnectionFactory targetConnectionFactory = mock(ConnectionFactory.class);
+        SingleConnectionFactory connectionFactory = new SingleConnectionFactory(targetConnectionFactory);
 
         DefaultJmsListenerContainerFactory factory = config.topicListenerFactory(connectionFactory);
         JmsTemplate template = config.jmsTemplate(connectionFactory);
@@ -107,6 +124,7 @@ class BatchAndConfigTest {
         assertThat(ReflectionTestUtils.getField(factory, "sessionTransacted")).isEqualTo(true);
         assertThat(ReflectionTestUtils.getField(factory, "concurrency")).isEqualTo("1-1");
         ((ErrorHandler) ReflectionTestUtils.getField(factory, "errorHandler")).handleError(new RuntimeException("ignored"));
+        assertThat(ReflectionTestUtils.getField(connectionFactory, "clientId")).isEqualTo("mq-demo-client");
         assertThat(template.isPubSubDomain()).isTrue();
         assertThat(template.getConnectionFactory()).isSameAs(connectionFactory);
     }
@@ -119,12 +137,12 @@ class BatchAndConfigTest {
         CsvSeedProcessor processor = mock(CsvSeedProcessor.class);
         CsvSeedWriter writer = mock(CsvSeedWriter.class);
 
-        Step step = config.csvSeedStep(jobRepository, new ResourcelessTransactionManager(), reader, processor, writer, 5);
+        Step step = config.csvSeedStep(jobRepository, new ResourcelessTransactionManager(), reader, processor, writer, 5, 2);
         Job job = config.csvSeedJob(jobRepository, step);
         JobLauncher launcher = config.asyncJobLauncher(jobRepository);
 
-        Path csv = tempDir.resolve("customers.csv");
-        Files.writeString(csv, "businessKey,name,status,enrich\nCUST-1,Alice,ACTIVE,true\n");
+        Path csv = tempDir.resolve("businessAccount.csv");
+        Files.writeString(csv, "businessfacilityid,businessName,accountNumber\nbf-1,Acme,ACC-1\n");
         FlatFileItemReader<CsvSeedRow> csvReader = config.csvSeedReader(csv.toString());
         csvReader.open(new org.springframework.batch.item.ExecutionContext());
         CsvSeedRow row = csvReader.read();
@@ -133,14 +151,80 @@ class BatchAndConfigTest {
         assertThat(step.getName()).isEqualTo("csvSeedStep");
         assertThat(job.getName()).isEqualTo("csvSeedJob");
         assertThat(launcher).isNotNull();
-        assertThat(row.getBusinessKey()).isEqualTo("CUST-1");
-        assertThat(row.getName()).isEqualTo("Alice");
-        assertThat(row.getStatus()).isEqualTo("ACTIVE");
-        assertThat(row.isEnrich()).isTrue();
+        assertThat(row.getBusinessFacilityId()).isEqualTo("bf-1");
+        assertThat(row.getBusinessName()).isEqualTo("Acme");
+        assertThat(row.getAccountNumber()).isEqualTo("ACC-1");
+    }
+
+    @Test
+    void csvSeedProcessorSupportsRowsWithoutCards() throws Exception {
+        CardEnrichmentService enrichmentService = mock(CardEnrichmentService.class);
+        CardTokenizationService tokenizationService = mock(CardTokenizationService.class);
+        CsvSeedProcessor processor = new CsvSeedProcessor(enrichmentService, tokenizationService);
+        CsvSeedRow row = new CsvSeedRow();
+        row.setBusinessFacilityId("bf-4");
+        row.setBusinessName("No Cards Ltd");
+        row.setAccountNumber("ACC-4");
+        when(enrichmentService.enrichCards(row)).thenReturn(List.of());
+
+        BusinessAccountCardsCommand processed = processor.process(row);
+
+        assertThat(processed.cards()).isEmpty();
+        verifyNoInteractions(tokenizationService);
+    }
+
+    @Test
+    void csvSeedProcessorRejectsMissingFields() {
+        CsvSeedProcessor processor = new CsvSeedProcessor(mock(CardEnrichmentService.class), mock(CardTokenizationService.class));
+        CsvSeedRow row = new CsvSeedRow();
+        row.setBusinessFacilityId(" ");
+        row.setBusinessName("Acme");
+        row.setAccountNumber("ACC-5");
+
+        assertThatThrownBy(() -> processor.process(row))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("businessFacilityId");
+    }
+
+    @Test
+    void csvSeedStepStopsAfterSkipLimitIsExceeded(@TempDir Path tempDir) throws Exception {
+        BatchConfig config = new BatchConfig();
+        Path csv = tempDir.resolve("bad-businessAccount.csv");
+        Files.writeString(csv, """
+                businessfacilityid,businessName,accountNumber
+                bf-1,Acme,ACC-1
+                ,Broken One,ACC-2
+                ,Broken Two,ACC-3
+                """);
+
+        FlatFileItemReader<CsvSeedRow> reader = config.csvSeedReader(csv.toString());
+        CsvSeedProcessor processor = new CsvSeedProcessor(new CardEnrichmentService(), new CardTokenizationService());
+        CsvSeedWriter writer = new CsvSeedWriter(new BusinessFacilityCardIngestionService(new NoOpBusinessFacilityCardRepository()));
+        JobRepository jobRepository = mock(JobRepository.class);
+        Step step = config.csvSeedStep(jobRepository, new ResourcelessTransactionManager(), reader, processor, writer, 2, 1);
+        JobExecution jobExecution = new JobExecution(new JobInstance(1L, "csvSeedJob"), new JobParameters());
+        StepExecution stepExecution = new StepExecution("csvSeedStep", jobExecution);
+
+        step.execute(stepExecution);
+
+        assertThat(stepExecution.getStatus()).isEqualTo(BatchStatus.FAILED);
+        assertThat(stepExecution.getProcessSkipCount()).isEqualTo(1);
+        assertThat(stepExecution.getFailureExceptions()).isNotEmpty();
+        assertThat(stepExecution.getWriteCount()).isEqualTo(1);
     }
 
     @Test
     void retryConfigIsInstantiable() {
         assertThat(new RetryConfig()).isNotNull();
+    }
+
+    private static final class NoOpBusinessFacilityCardRepository extends BusinessFacilityCardRepository {
+        private NoOpBusinessFacilityCardRepository() {
+            super(null);
+        }
+
+        @Override
+        public void upsertBatch(List<BusinessAccountCardsCommand> commands) {
+        }
     }
 }

@@ -1,6 +1,6 @@
 package com.example.mqdemo.application;
 
-import com.example.mqdemo.batch.CsvSeedRow;
+import com.example.mqdemo.domain.repository.BusinessFacilityCardRepository;
 import com.example.mqdemo.domain.repository.ProcessingErrorRepository;
 import com.example.mqdemo.domain.repository.RecordRepository;
 import com.example.mqdemo.messaging.model.DomainChangeEvent;
@@ -17,6 +17,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.jms.core.JmsTemplate;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -148,34 +150,53 @@ class ApplicationServicesTest {
     }
 
     @Test
-    void recordCommandFactoryBuildsCommandFromCsv() {
-        RecordCommandFactory factory = new RecordCommandFactory();
-        CsvSeedRow row = new CsvSeedRow();
-        row.setBusinessKey("CUST-2");
-        row.setName("Bob");
-        row.setStatus("INACTIVE");
-        row.setEnrich(true);
+    void cardEnrichmentServiceReturnsDeterministicCards() {
+        CardEnrichmentService service = new CardEnrichmentService();
+        com.example.mqdemo.batch.CsvSeedRow row = new com.example.mqdemo.batch.CsvSeedRow();
+        row.setBusinessFacilityId("bf-2");
+        row.setBusinessName("Globex");
+        row.setAccountNumber("ACC-2024-0002");
 
-        UpsertRecordCommand command = factory.fromCsv(row);
+        List<CardDetail> cards = service.enrichCards(row);
 
-        assertThat(command.businessKey()).isEqualTo("CUST-2");
-        assertThat(command.eventId()).isEqualTo("csv-CUST-2");
-        assertThat(command.sourceType()).isEqualTo("CSV");
-        assertThat(command.enrich()).isTrue();
+        assertThat(cards).hasSize(2);
+        assertThat(cards.getFirst().cardNumber()).isEqualTo("4111110000000020");
+        assertThat(cards.getFirst().cardToken()).isNull();
+        assertThat(cards.getFirst().issueDate()).isEqualTo(LocalDate.of(2026, 1, 1));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"businessKey", "name", "status"})
-    void recordCommandFactoryRejectsMissingCsvFields(String missingField) {
-        RecordCommandFactory factory = new RecordCommandFactory();
-        CsvSeedRow row = new CsvSeedRow();
-        row.setBusinessKey("businessKey".equals(missingField) ? " " : "CUST-2");
-        row.setName("name".equals(missingField) ? null : "Bob");
-        row.setStatus("status".equals(missingField) ? "" : "ACTIVE");
+    @Test
+    void cardEnrichmentServiceCanReturnNoCards() {
+        CardEnrichmentService service = new CardEnrichmentService();
+        com.example.mqdemo.batch.CsvSeedRow row = new com.example.mqdemo.batch.CsvSeedRow();
+        row.setBusinessFacilityId("bf-3");
+        row.setBusinessName("Soylent");
+        row.setAccountNumber("ACC-2024-0003");
 
-        assertThatThrownBy(() -> factory.fromCsv(row))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("csv " + missingField);
+        assertThat(service.enrichCards(row)).isEmpty();
+    }
+
+    @Test
+    void cardTokenizationServiceReturnsStableToken() {
+        CardTokenizationService service = new CardTokenizationService();
+
+        String token = service.tokenize("4111111111111111");
+
+        assertThat(token).startsWith("tok_").hasSize(36);
+        assertThat(token).isEqualTo(service.tokenize("4111111111111111"));
+    }
+
+    @Test
+    void businessFacilityCardIngestionServiceDelegatesToRepository() {
+        BusinessFacilityCardRepository repository = mock(BusinessFacilityCardRepository.class);
+        BusinessFacilityCardIngestionService service = new BusinessFacilityCardIngestionService(repository);
+        List<BusinessAccountCardsCommand> commands = List.of(
+                new BusinessAccountCardsCommand("bf-1", "Acme", "ACC-1", List.of())
+        );
+
+        service.upsertBatch(commands);
+
+        verify(repository).upsertBatch(commands);
     }
 
     @Test

@@ -1,24 +1,24 @@
 package com.example.mqdemo.batch;
 
-import com.example.mqdemo.application.RecordIngestionService;
-import com.example.mqdemo.application.UpsertRecordCommand;
+import com.example.mqdemo.application.BusinessAccountCardsCommand;
+import com.example.mqdemo.application.BusinessFacilityCardIngestionService;
 import org.springframework.batch.item.Chunk;
 import org.springframework.batch.item.ItemWriter;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 @Component
-public class CsvSeedWriter implements ItemWriter<UpsertRecordCommand> {
+public class CsvSeedWriter implements ItemWriter<BusinessAccountCardsCommand> {
 
-    private final RecordIngestionService recordIngestionService;
+    private final BusinessFacilityCardIngestionService ingestionService;
 
-    public CsvSeedWriter(RecordIngestionService recordIngestionService) {
-        this.recordIngestionService = recordIngestionService;
+    public CsvSeedWriter(BusinessFacilityCardIngestionService ingestionService) {
+        this.ingestionService = ingestionService;
     }
 
     @Override
-    public void write(Chunk<? extends UpsertRecordCommand> chunk) {
-        for (UpsertRecordCommand command : chunk.getItems()) {
-            recordIngestionService.upsert(command);
-        }
+    public void write(Chunk<? extends BusinessAccountCardsCommand> chunk) {
+        ingestionService.upsertBatch(List.copyOf(chunk.getItems()));
     }
 }

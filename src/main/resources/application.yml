@@ -7,7 +7,7 @@ spring:
     password: mqdemo
   batch:
     jdbc:
-      initialize-schema: always
+      initialize-schema: never
     job:
       enabled: false
   flyway:
@@ -34,10 +34,11 @@ app:
     subscription: demo-subscription
   seed:
     chunk-size: 50
+    skip-limit: 5
     stale-execution-threshold: PT5M
     schedule:
       cron: "-"
-      path: src/main/resources/sample-data/customers.csv
+      path: src/main/resources/sample-data/businessAccount.csv
   enrichment:
     enabled: true
 

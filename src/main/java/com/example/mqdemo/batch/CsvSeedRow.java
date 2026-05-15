@@ -1,40 +1,31 @@
 package com.example.mqdemo.batch;
 
 public class CsvSeedRow {
-    private String businessKey;
-    private String name;
-    private String status;
-    private boolean enrich;
+    private String businessFacilityId;
+    private String businessName;
+    private String accountNumber;
 
-    public String getBusinessKey() {
-        return businessKey;
+    public String getBusinessFacilityId() {
+        return businessFacilityId;
     }
 
-    public void setBusinessKey(String businessKey) {
-        this.businessKey = businessKey;
+    public void setBusinessFacilityId(String businessFacilityId) {
+        this.businessFacilityId = businessFacilityId;
     }
 
-    public String getName() {
-        return name;
+    public String getBusinessName() {
+        return businessName;
     }
 
-    public void setName(String name) {
-        this.name = name;
+    public void setBusinessName(String businessName) {
+        this.businessName = businessName;
     }
 
-    public String getStatus() {
-        return status;
+    public String getAccountNumber() {
+        return accountNumber;
     }
 
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
-    public boolean isEnrich() {
-        return enrich;
-    }
-
-    public void setEnrich(boolean enrich) {
-        this.enrich = enrich;
+    public void setAccountNumber(String accountNumber) {
+        this.accountNumber = accountNumber;
     }
 }
