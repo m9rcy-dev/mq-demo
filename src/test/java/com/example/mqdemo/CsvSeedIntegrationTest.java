@@ -1,5 +1,7 @@
 package com.example.mqdemo;
 
+import com.example.mqdemo.application.CardEnrichmentService;
+import com.example.mqdemo.batch.CsvSeedRow;
 import com.example.mqdemo.batch.SeedExecutionView;
 import com.example.mqdemo.batch.SeedJobService;
 import com.example.mqdemo.batch.SeedLaunchMode;
@@ -21,6 +23,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -52,6 +55,7 @@ class CsvSeedIntegrationTest {
         registry.add("app.seed.chunk-size", () -> "500");
         registry.add("app.seed.skip-limit", () -> "5");
         registry.add("app.seed.schedule.cron", () -> "-");
+        registry.add("app.enrichment.fixed-card-count", () -> "2");
     }
 
     @Autowired
@@ -59,6 +63,9 @@ class CsvSeedIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private CardEnrichmentService cardEnrichmentService;
 
     @BeforeEach
     void setUp() {
@@ -69,6 +76,7 @@ class CsvSeedIntegrationTest {
     void loadsTenThousandBusinessAccountsAndCards(@TempDir Path tempDir) throws Exception {
         Path csv = tempDir.resolve("businessAccount-10000.csv");
         Files.writeString(csv, buildCsv(10_000));
+        long expectedCards = expectedCardCount(csv);
 
         SeedLaunchResult result = seedJobService.launch(csv.toString());
         assertThat(result.mode()).isEqualTo(SeedLaunchMode.STARTED);
@@ -79,9 +87,28 @@ class CsvSeedIntegrationTest {
         assertThat(execution.exitCode()).isEqualTo("COMPLETED");
         assertThat(count("select count(*) from business_facilities")).isEqualTo(10_000L);
         assertThat(count("select count(*) from card_accounts")).isEqualTo(10_000L);
-        assertThat(count("select count(*) from cards")).isEqualTo(10_000L);
-        assertThat(count("select count(*) from cards where card_token is not null")).isEqualTo(10_000L);
-        assertThat(count("select count(distinct card_token) from cards")).isEqualTo(10_000L);
+        assertThat(count("select count(*) from cards")).isEqualTo(expectedCards);
+        assertThat(count("select count(*) from cards where card_token is not null")).isEqualTo(expectedCards);
+        assertThat(count("select count(distinct card_token) from cards")).isEqualTo(expectedCards);
+    }
+
+    @Test
+    void loadsOneThousandSampleBusinessAccountsAndCards() throws Exception {
+        Path csv = Path.of("src/main/resources/sample-data/businessAccount-1000.csv");
+        long expectedCards = expectedCardCount(csv);
+
+        SeedLaunchResult result = seedJobService.launch(csv.toString());
+        assertThat(result.mode()).isEqualTo(SeedLaunchMode.STARTED);
+
+        SeedExecutionView execution = waitForCompletion(result.jobExecutionId(), Duration.ofSeconds(30));
+
+        assertThat(execution.status().isUnsuccessful()).isFalse();
+        assertThat(execution.exitCode()).isEqualTo("COMPLETED");
+        assertThat(count("select count(*) from business_facilities")).isEqualTo(1_000L);
+        assertThat(count("select count(*) from card_accounts")).isEqualTo(1_000L);
+        assertThat(count("select count(*) from cards")).isEqualTo(expectedCards);
+        assertThat(count("select count(*) from cards where card_token is not null")).isEqualTo(expectedCards);
+        assertThat(count("select count(distinct card_token) from cards")).isEqualTo(expectedCards);
     }
 
     private SeedExecutionView waitForCompletion(long executionId, Duration timeout) throws Exception {
@@ -111,5 +138,24 @@ class CsvSeedIntegrationTest {
                 .append("%05d".formatted(index))
                 .append('\n'));
         return builder.toString();
+    }
+
+    private long expectedCardCount(Path csv) throws Exception {
+        try (java.util.stream.Stream<String> lines = Files.lines(csv)) {
+            return lines.skip(1)
+                    .filter(line -> !line.isBlank())
+                    .map(this::row)
+                    .mapToLong(row -> cardEnrichmentService.enrichCards(row).size())
+                    .sum();
+        }
+    }
+
+    private CsvSeedRow row(String line) {
+        List<String> columns = List.of(line.split(",", -1));
+        CsvSeedRow row = new CsvSeedRow();
+        row.setBusinessFacilityId(columns.get(0));
+        row.setBusinessName(columns.get(1));
+        row.setAccountNumber(columns.get(2));
+        return row;
     }
 }

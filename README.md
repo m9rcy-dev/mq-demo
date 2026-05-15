@@ -7,6 +7,10 @@ Demo Spring Boot application that ingests customer changes from two sources:
 
 The important detail is that both paths converge on the same write service, so CSV and MQ updates follow the same enrichment, audit, and persistence logic.
 
+If you need the JPA/Hibernate-specific tradeoffs and failure modes compared to the old JDBC style, see [JPA_GOTCHAS.md](/Users/m9rcy/dev/spring/mq-demo/JPA_GOTCHAS.md:1).
+
+For the card-side entities, `created_at` and `updated_at` are managed by Hibernate with `@CreationTimestamp` and `@UpdateTimestamp`, not by a database update trigger.
+
 ## Architecture
 
 ```text
@@ -24,7 +28,8 @@ CSV file
   -> reader: csvSeedReader
   -> processor: CsvSeedProcessor
   -> writer: CsvSeedWriter
-  -> BusinessFacilityCardRepository
+  -> BusinessFacilityCardIngestionService
+  -> BusinessFacilityRepository / CardAccountRepository / CardRepository
   -> PostgreSQL
 ```
 
@@ -172,7 +177,9 @@ flowchart LR
     Tokenizer["CardTokenizationService<br/>(mock)"]
     Writer["CsvSeedWriter"]
     Ingestion["BusinessFacilityCardIngestionService"]
-    Repository["BusinessFacilityCardRepository"]
+    FacilityRepo["BusinessFacilityRepository"]
+    AccountRepo["CardAccountRepository"]
+    CardRepo["CardRepository"]
     BatchMeta["Spring Batch metadata tables"]
     DomainDb["business_facilities / card_accounts / cards"]
 
@@ -187,8 +194,12 @@ flowchart LR
     Processor --> Tokenizer
     Step --> Writer
     Writer --> Ingestion
-    Ingestion --> Repository
-    Repository --> DomainDb
+    Ingestion --> FacilityRepo
+    Ingestion --> AccountRepo
+    Ingestion --> CardRepo
+    FacilityRepo --> DomainDb
+    AccountRepo --> DomainDb
+    CardRepo --> DomainDb
     Job --> BatchMeta
     Step --> BatchMeta
 ```
@@ -206,7 +217,10 @@ sequenceDiagram
     participant Enrich as CardEnrichmentService
     participant Token as CardTokenizationService
     participant Writer as CsvSeedWriter
-    participant Repo as BusinessFacilityCardRepository
+    participant Ingest as BusinessFacilityCardIngestionService
+    participant FacilityRepo as BusinessFacilityRepository
+    participant AccountRepo as CardAccountRepository
+    participant CardRepo as CardRepository
     participant DB as PostgreSQL
 
     Trigger->>Seed: launch(path)
@@ -226,8 +240,13 @@ sequenceDiagram
         end
         Proc-->>Batch: BusinessAccountCardsCommand
         Batch->>Writer: write(chunk)
-        Writer->>Repo: upsertBatch(commands)
-        Repo->>DB: upsert facilities, accounts, cards
+        Writer->>Ingest: upsertBatch(commands)
+        Ingest->>FacilityRepo: upsertBatch(facilities)
+        Ingest->>AccountRepo: upsertBatch(accounts)
+        Ingest->>CardRepo: upsertBatch(cards)
+        FacilityRepo->>DB: upsert facilities
+        AccountRepo->>DB: upsert accounts
+        CardRepo->>DB: upsert cards
         Batch->>DB: commit chunk + persist execution context
     end
     Batch->>DB: mark job complete or failed
@@ -235,7 +254,10 @@ sequenceDiagram
 
 ### CSV format
 
-Sample file: [businessAccount.csv](/Users/m9rcy/dev/spring/mq-demo/src/main/resources/sample-data/businessAccount.csv:1)
+Sample files:
+
+- [businessAccount.csv](/Users/m9rcy/dev/spring/mq-demo/src/main/resources/sample-data/businessAccount.csv:1)
+- [businessAccount-1000.csv](/Users/m9rcy/dev/spring/mq-demo/src/main/resources/sample-data/businessAccount-1000.csv:1)
 
 Expected columns:
 
@@ -248,8 +270,20 @@ businessfacilityid,businessName,accountNumber
 1. `csvSeedReader` opens the file whose path is passed as a job parameter.
 2. It skips the header row and maps each line into `CsvSeedRow`.
 3. `CsvSeedProcessor` validates the row, calls the mock card enrichment service, and tokenises each returned card number.
-4. `CsvSeedWriter` persists facilities, accounts, and cards in JDBC batches for the whole chunk.
-5. The writer upserts existing rows so reruns and restarts are safe.
+4. `CsvSeedWriter` hands the chunk to `BusinessFacilityCardIngestionService`.
+5. The ingestion service upserts facilities, then accounts, then cards through Spring Data JPA repositories backed by Hibernate.
+6. Each repository upserts existing rows so reruns and restarts are safe.
+
+The mock [CardEnrichmentService.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/application/CardEnrichmentService.java:1) now generates seeded pseudo-random dummy cards per row. That means:
+
+- each input row can yield `0..3` cards
+- card names, cardholders, statuses, and dates vary across rows
+- the output is still deterministic for the same CSV row, so tests and restarts stay stable
+
+The card count is configurable:
+
+- `app.enrichment.max-cards=3` keeps the app in random mode and caps generated cards per row
+- `app.enrichment.fixed-card-count` forces an exact number of cards per row and is useful for tests
 
 Relevant classes:
 
@@ -258,7 +292,12 @@ Relevant classes:
 - [CsvSeedWriter.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/batch/CsvSeedWriter.java:10)
 - [CardEnrichmentService.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/application/CardEnrichmentService.java:1)
 - [CardTokenizationService.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/application/CardTokenizationService.java:1)
-- [BusinessFacilityCardRepository.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/domain/repository/BusinessFacilityCardRepository.java:1)
+- [BusinessFacilityCardIngestionService.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/application/BusinessFacilityCardIngestionService.java:1)
+- [BusinessFacilityRepository.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/domain/repository/BusinessFacilityRepository.java:1)
+- [CardAccountRepository.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/domain/repository/CardAccountRepository.java:1)
+- [CardRepository.java](/Users/m9rcy/dev/spring/mq-demo/src/main/java/com/example/mqdemo/domain/repository/CardRepository.java:1)
+
+The card-side persistence now uses Spring Data JPA with Hibernate batching enabled via `spring.jpa.properties.hibernate.jdbc.batch_size`.
 
 The `cards` table stores both the raw `card_number` and the tokenized `card_token`.
 
@@ -293,6 +332,12 @@ Example:
 
 ```bash
 curl -X POST "http://localhost:8080/api/demo/seed?path=src/main/resources/sample-data/businessAccount.csv"
+```
+
+Or use the larger 1k-row sample:
+
+```bash
+curl -X POST "http://localhost:8080/api/demo/seed?path=src/main/resources/sample-data/businessAccount-1000.csv"
 ```
 
 The controller calls `SeedJobService.launch(path)` and returns `202 Accepted`.
@@ -409,6 +454,10 @@ Start a job:
 
 ```bash
 curl -X POST "http://localhost:8080/api/demo/seed?path=src/main/resources/sample-data/businessAccount.csv"
+```
+
+```bash
+curl -X POST "http://localhost:8080/api/demo/seed?path=src/main/resources/sample-data/businessAccount-1000.csv"
 ```
 
 List executions:

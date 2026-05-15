@@ -1,6 +1,11 @@
 package com.example.mqdemo.application;
 
-import com.example.mqdemo.domain.repository.BusinessFacilityCardRepository;
+import com.example.mqdemo.domain.entity.BusinessFacilityEntity;
+import com.example.mqdemo.domain.entity.CardAccountEntity;
+import com.example.mqdemo.domain.entity.CardEntity;
+import com.example.mqdemo.domain.repository.BusinessFacilityRepository;
+import com.example.mqdemo.domain.repository.CardAccountRepository;
+import com.example.mqdemo.domain.repository.CardRepository;
 import com.example.mqdemo.domain.repository.ProcessingErrorRepository;
 import com.example.mqdemo.domain.repository.RecordRepository;
 import com.example.mqdemo.messaging.model.DomainChangeEvent;
@@ -23,10 +28,12 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -151,29 +158,71 @@ class ApplicationServicesTest {
 
     @Test
     void cardEnrichmentServiceReturnsDeterministicCards() {
-        CardEnrichmentService service = new CardEnrichmentService();
+        CardEnrichmentService service = new CardEnrichmentService(2, 3);
         com.example.mqdemo.batch.CsvSeedRow row = new com.example.mqdemo.batch.CsvSeedRow();
         row.setBusinessFacilityId("bf-2");
         row.setBusinessName("Globex");
         row.setAccountNumber("ACC-2024-0002");
 
         List<CardDetail> cards = service.enrichCards(row);
+        List<CardDetail> secondRun = service.enrichCards(row);
 
         assertThat(cards).hasSize(2);
+        assertThat(secondRun).isEqualTo(cards);
         assertThat(cards.getFirst().cardNumber()).isEqualTo("4111110000000020");
         assertThat(cards.getFirst().cardToken()).isNull();
-        assertThat(cards.getFirst().issueDate()).isEqualTo(LocalDate.of(2026, 1, 1));
+        assertThat(cards.getFirst().cardName()).isNotBlank();
+        assertThat(cards.getFirst().cardholderName()).contains("Globex");
+        assertThat(cards.getFirst().issueDate()).isBefore(cards.getFirst().expiryDate());
+        assertThat(cards).extracting(CardDetail::status).allMatch(status ->
+                List.of("ACTIVE", "BLOCKED", "INACTIVE").contains(status));
     }
 
     @Test
-    void cardEnrichmentServiceCanReturnNoCards() {
-        CardEnrichmentService service = new CardEnrichmentService();
+    void cardEnrichmentServiceReturnsBoundedCardCounts() {
+        CardEnrichmentService service = new CardEnrichmentService(null, 3);
         com.example.mqdemo.batch.CsvSeedRow row = new com.example.mqdemo.batch.CsvSeedRow();
         row.setBusinessFacilityId("bf-3");
         row.setBusinessName("Soylent");
-        row.setAccountNumber("ACC-2024-0003");
+        row.setAccountNumber("11");
 
-        assertThat(service.enrichCards(row)).isEmpty();
+        List<CardDetail> cards = service.enrichCards(row);
+
+        assertThat(cards).hasSizeBetween(0, 3);
+        assertThat(service.enrichCards(row)).isEqualTo(cards);
+    }
+
+    @Test
+    void cardEnrichmentServiceHandlesAccountNumbersWithoutSeparator() {
+        CardEnrichmentService service = new CardEnrichmentService(2, 3);
+        com.example.mqdemo.batch.CsvSeedRow row = new com.example.mqdemo.batch.CsvSeedRow();
+        row.setBusinessFacilityId("bf-4");
+        row.setBusinessName("Initech");
+        row.setAccountNumber("11");
+
+        List<CardDetail> cards = service.enrichCards(row);
+        List<CardDetail> secondRun = service.enrichCards(row);
+
+        assertThat(secondRun).isEqualTo(cards);
+        assertThat(cards).allSatisfy(card -> assertThat(card.cardNumber()).startsWith("411111"));
+    }
+
+    @Test
+    void cardEnrichmentServiceVariesDataAcrossDifferentRows() {
+        CardEnrichmentService service = new CardEnrichmentService(2, 3);
+        com.example.mqdemo.batch.CsvSeedRow first = new com.example.mqdemo.batch.CsvSeedRow();
+        first.setBusinessFacilityId("bf-5");
+        first.setBusinessName("Oscorp");
+        first.setAccountNumber("ACC-2024-0005");
+        com.example.mqdemo.batch.CsvSeedRow second = new com.example.mqdemo.batch.CsvSeedRow();
+        second.setBusinessFacilityId("bf-6");
+        second.setBusinessName("Wonka");
+        second.setAccountNumber("ACC-2024-0006");
+
+        List<CardDetail> firstCards = service.enrichCards(first);
+        List<CardDetail> secondCards = service.enrichCards(second);
+
+        assertThat(firstCards).isNotEqualTo(secondCards);
     }
 
     @Test
@@ -187,16 +236,84 @@ class ApplicationServicesTest {
     }
 
     @Test
-    void businessFacilityCardIngestionServiceDelegatesToRepository() {
-        BusinessFacilityCardRepository repository = mock(BusinessFacilityCardRepository.class);
-        BusinessFacilityCardIngestionService service = new BusinessFacilityCardIngestionService(repository);
+    void businessFacilityCardIngestionServiceOrchestratesPerTableRepositories() {
+        BusinessFacilityRepository facilityRepository = mock(BusinessFacilityRepository.class);
+        CardAccountRepository accountRepository = mock(CardAccountRepository.class);
+        CardRepository cardRepository = mock(CardRepository.class);
+        BusinessFacilityCardIngestionService service = new BusinessFacilityCardIngestionService(
+                facilityRepository, accountRepository, cardRepository);
+        List<BusinessAccountCardsCommand> commands = List.of(
+                new BusinessAccountCardsCommand("bf-1", "Acme", "ACC-1", List.of(
+                        new CardDetail("4111111111111111", "tok_1", "Primary", "Alice",
+                                LocalDate.parse("2026-01-01"), LocalDate.parse("2029-01-01"), "ACTIVE")
+                ))
+        );
+
+        when(facilityRepository.findAllByExternalFacilityIdIn(anyList())).thenReturn(List.of());
+        when(accountRepository.findAllByAccountNumberIn(anyList())).thenReturn(List.of());
+        when(cardRepository.findAllByCardNumberIn(anyList())).thenReturn(List.of());
+        when(facilityRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(accountRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(cardRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.upsertBatch(commands);
+
+        ArgumentCaptor<List<BusinessFacilityEntity>> facilities = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<CardAccountEntity>> accounts = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<CardEntity>> cards = ArgumentCaptor.forClass(List.class);
+        verify(facilityRepository).saveAllAndFlush(facilities.capture());
+        verify(accountRepository).saveAllAndFlush(accounts.capture());
+        verify(cardRepository).saveAllAndFlush(cards.capture());
+        assertThat(facilities.getValue()).singleElement().satisfies(facility -> {
+            assertThat(facility.getExternalFacilityId()).isEqualTo("bf-1");
+            assertThat(facility.getBusinessName()).isEqualTo("Acme");
+        });
+        assertThat(accounts.getValue()).singleElement().satisfies(account -> {
+            assertThat(account.getAccountNumber()).isEqualTo("ACC-1");
+            assertThat(account.getFacility().getExternalFacilityId()).isEqualTo("bf-1");
+        });
+        assertThat(cards.getValue()).singleElement().satisfies(card -> {
+            assertThat(card.getCardNumber()).isEqualTo("4111111111111111");
+            assertThat(card.getCardToken()).isEqualTo("tok_1");
+            assertThat(card.getAccount().getAccountNumber()).isEqualTo("ACC-1");
+        });
+    }
+
+    @Test
+    void businessFacilityCardIngestionServiceSkipsEmptyBatch() {
+        BusinessFacilityRepository facilityRepository = mock(BusinessFacilityRepository.class);
+        CardAccountRepository accountRepository = mock(CardAccountRepository.class);
+        CardRepository cardRepository = mock(CardRepository.class);
+        BusinessFacilityCardIngestionService service = new BusinessFacilityCardIngestionService(
+                facilityRepository, accountRepository, cardRepository);
+
+        service.upsertBatch(List.of());
+
+        verifyNoInteractions(facilityRepository, accountRepository, cardRepository);
+    }
+
+    @Test
+    void businessFacilityCardIngestionServiceSkipsCardSaveWhenNoCardsExist() {
+        BusinessFacilityRepository facilityRepository = mock(BusinessFacilityRepository.class);
+        CardAccountRepository accountRepository = mock(CardAccountRepository.class);
+        CardRepository cardRepository = mock(CardRepository.class);
+        BusinessFacilityCardIngestionService service = new BusinessFacilityCardIngestionService(
+                facilityRepository, accountRepository, cardRepository);
         List<BusinessAccountCardsCommand> commands = List.of(
                 new BusinessAccountCardsCommand("bf-1", "Acme", "ACC-1", List.of())
         );
 
+        when(facilityRepository.findAllByExternalFacilityIdIn(anyList())).thenReturn(List.of());
+        when(accountRepository.findAllByAccountNumberIn(anyList())).thenReturn(List.of());
+        when(facilityRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(accountRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+
         service.upsertBatch(commands);
 
-        verify(repository).upsertBatch(commands);
+        verify(facilityRepository).saveAllAndFlush(anyList());
+        verify(accountRepository).saveAllAndFlush(anyList());
+        verify(cardRepository, never()).saveAllAndFlush(anyList());
+        verify(cardRepository, never()).findAllByCardNumberIn(anyList());
     }
 
     @Test

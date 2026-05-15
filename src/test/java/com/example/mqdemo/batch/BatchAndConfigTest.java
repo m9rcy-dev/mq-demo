@@ -5,10 +5,12 @@ import com.example.mqdemo.application.BusinessFacilityCardIngestionService;
 import com.example.mqdemo.application.CardDetail;
 import com.example.mqdemo.application.CardEnrichmentService;
 import com.example.mqdemo.application.CardTokenizationService;
+import com.example.mqdemo.domain.repository.BusinessFacilityRepository;
+import com.example.mqdemo.domain.repository.CardAccountRepository;
+import com.example.mqdemo.domain.repository.CardRepository;
 import com.example.mqdemo.config.BatchConfig;
 import com.example.mqdemo.config.JmsConfig;
 import com.example.mqdemo.config.RetryConfig;
-import com.example.mqdemo.domain.repository.BusinessFacilityCardRepository;
 import com.example.mqdemo.support.exception.ValidationException;
 import jakarta.jms.ConnectionFactory;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -198,8 +201,20 @@ class BatchAndConfigTest {
                 """);
 
         FlatFileItemReader<CsvSeedRow> reader = config.csvSeedReader(csv.toString());
-        CsvSeedProcessor processor = new CsvSeedProcessor(new CardEnrichmentService(), new CardTokenizationService());
-        CsvSeedWriter writer = new CsvSeedWriter(new BusinessFacilityCardIngestionService(new NoOpBusinessFacilityCardRepository()));
+        CsvSeedProcessor processor = new CsvSeedProcessor(new CardEnrichmentService(1, 3), new CardTokenizationService());
+        BusinessFacilityRepository facilityRepository = mock(BusinessFacilityRepository.class);
+        CardAccountRepository accountRepository = mock(CardAccountRepository.class);
+        CardRepository cardRepository = mock(CardRepository.class);
+        when(facilityRepository.findAllByExternalFacilityIdIn(anyList())).thenReturn(List.of());
+        when(accountRepository.findAllByAccountNumberIn(anyList())).thenReturn(List.of());
+        when(cardRepository.findAllByCardNumberIn(anyList())).thenReturn(List.of());
+        when(facilityRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(accountRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(cardRepository.saveAllAndFlush(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
+        CsvSeedWriter writer = new CsvSeedWriter(new BusinessFacilityCardIngestionService(
+                facilityRepository,
+                accountRepository,
+                cardRepository));
         JobRepository jobRepository = mock(JobRepository.class);
         Step step = config.csvSeedStep(jobRepository, new ResourcelessTransactionManager(), reader, processor, writer, 2, 1);
         JobExecution jobExecution = new JobExecution(new JobInstance(1L, "csvSeedJob"), new JobParameters());
@@ -216,15 +231,5 @@ class BatchAndConfigTest {
     @Test
     void retryConfigIsInstantiable() {
         assertThat(new RetryConfig()).isNotNull();
-    }
-
-    private static final class NoOpBusinessFacilityCardRepository extends BusinessFacilityCardRepository {
-        private NoOpBusinessFacilityCardRepository() {
-            super(null);
-        }
-
-        @Override
-        public void upsertBatch(List<BusinessAccountCardsCommand> commands) {
-        }
     }
 }

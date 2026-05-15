@@ -13,6 +13,16 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
   jms:
     pub-sub-domain: true
   jackson:
@@ -41,6 +51,7 @@ app:
       path: src/main/resources/sample-data/businessAccount.csv
   enrichment:
     enabled: true
+    max-cards: 3
 
 management:
   endpoints:
